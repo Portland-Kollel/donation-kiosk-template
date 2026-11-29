@@ -247,8 +247,9 @@ What we found with a 1st-generation reader on our kiosk:
   listens for the reader while one of Square's own screens is open. Hold the logo → PIN → **Pair a
   reader**, then press the reader's button. (Starting a donation and pressing the button on Square's black
   payment screen also works.)
-- The kiosk then shows a **Wake the card reader** screen with a picture of the reader's button and a green
-  **Reconnect card reader** button. Anyone can fix it, with no PIN: press the reader's button, tap the green
+- The kiosk then shows a big red **Card reader asleep — Connect now** notice across the top (the donation
+  screen and keypad stay, so people still feel invited to give). **Connect now** opens a **Wake the card
+  reader** screen with a picture of the reader's button and a green **Reconnect card reader** button. Anyone can fix it, with no PIN: press the reader's button, tap the green
   button and wait about 20 seconds. The screen closes by itself when the reader is ready. (What worked for us:
   the tablet's Reconnect plus a press of the reader's button reconnects it in about 10–20 seconds.)
 - **This matters mainly for 1st-generation readers.** A 2nd-generation reader stays connected for weeks, so

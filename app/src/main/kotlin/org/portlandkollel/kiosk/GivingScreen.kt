@@ -116,9 +116,12 @@ fun GivingScreen(
                     // Only Sandbox and setup modes are labeled; live donors see no status line.
                     if(state.sandbox || !state.live || tools)Text(if(state.sandbox) "SQUARE SANDBOX · No real money" else if(state.live) "LIVE · Real card payment" else "READER SETUP · Real donations disabled",
                         fontSize=14.sp,color=Red,fontWeight=FontWeight.SemiBold,modifier=Modifier.padding(horizontal=36.dp,vertical=6.dp))
-                    // Card reader down: the donor pages are replaced by simple "wake the reader" steps, so nobody starts a
-                    // gift that cannot go through. The page and details already typed come back once the reader is Ready.
+                    // Card reader down: the donor pages stay (the keypad invites giving) under a big red notice. "Connect now"
+                    // opens the wake-the-reader steps; they close by themselves once the reader is Ready.
                     val readerDown=state.glance.level==KioskGlance.Level.READER_DOWN && !tools && !locked && page<3
+                    var showWake by remember(state.formEpoch) { mutableStateOf(false) }
+                    LaunchedEffect(readerDown) { if(!readerDown)showWake=false }
+                    if(readerDown && !showWake)ReaderDownBanner(state.glance.text) { showWake=true }
                     val body=Modifier.fillMaxWidth().weight(1f).padding(horizontal=36.dp,vertical=28.dp)
                     when {
                         tools -> Column(body.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
@@ -133,7 +136,7 @@ fun GivingScreen(
                                 Text(if(busy)"Checking…" else "Check payment status",fontSize=20.sp)
                             }
                         }
-                        readerDown -> ReaderDownPanel(state.glance.text,state.wakeSecondsLeft,body,onWakeReader,onStaffRequest)
+                        readerDown && showWake -> ReaderDownPanel(state.glance.text,state.wakeSecondsLeft,body,onWakeReader,onStaffRequest) { showWake=false }
                         page==0 -> Column(body) {
                             Eyebrow("A little giving. A lasting impact.")
                             Heading("Please donate.\nMake a difference.",64)
@@ -252,6 +255,7 @@ fun GivingScreen(
                                 fontSize=19.sp,color=Muted,textAlign=TextAlign.Center,modifier=Modifier.fillMaxWidth().padding(top=22.dp))
                             if(state.sandbox)Text("Square’s Sandbox screen opens next. Use the simulated reader. No real money is collected.",fontSize=18.sp,color=Red,textAlign=TextAlign.Center,modifier=Modifier.fillMaxWidth().padding(top=8.dp))
                             Spacer(Modifier.weight(1f))
+                            if(readerDown)Box(Modifier.padding(bottom=16.dp)) {Notice("⚠️ The card reader is asleep, so this gift can’t go through yet. Tap Connect now at the top first.",warning=true)}
                             Primary(if(busy)"Working…" else if(state.sandbox) "Give in Square Sandbox" else if(state.live) "Give $wholeTotal  ♥" else "Real donations disabled",
                                 editable&&authorized&&valid&&(state.sandbox||state.live),onClick=onPay)
                         }
@@ -296,10 +300,11 @@ fun GivingScreen(
  * on the reader (top edge, right of the cable), tap the green button, wait about 20 seconds. If Square itself is
  * signed out, only staff can fix it, so the steps are replaced by "please let a staff member know".
  */
-@Composable private fun ReaderDownPanel(reason:String,secondsLeft:Int,modifier:Modifier,onWake:()->Unit,onStaff:()->Unit) {
+@Composable private fun ReaderDownPanel(reason:String,secondsLeft:Int,modifier:Modifier,onWake:()->Unit,onStaff:()->Unit,onBack:()->Unit) {
     val readerProblem=reason.startsWith("Card reader")
     val trying=secondsLeft>0
     Column(modifier,horizontalAlignment=Alignment.CenterHorizontally) {
+        TextButton(onClick=onBack,contentPadding=PaddingValues(0.dp),modifier=Modifier.align(Alignment.Start)) {Text("← Back",fontSize=20.sp,fontWeight=FontWeight.SemiBold)}
         Eyebrow(reason)
         Heading(if(readerProblem)"Wake the card reader" else "Card gifts are paused",56,TextAlign.Center)
         if(!readerProblem) {
@@ -368,6 +373,23 @@ fun GivingScreen(
             drawLine(red,p(272f,78f),p(310f,84f),strokeWidth=9f*u,cap=androidx.compose.ui.graphics.StrokeCap.Round)
         }
         Text("Press here",fontSize=22.sp,fontWeight=FontWeight.Bold,color=Red,modifier=Modifier.align(Alignment.TopEnd).padding(end=8.dp))
+    }
+}
+
+/** Big red notice across the top of every donor page while the reader is down; "Connect now" opens the steps. */
+@Composable private fun ReaderDownBanner(reason:String,onConnect:()->Unit) {
+    val asleep=reason.startsWith("Card reader")
+    Surface(Modifier.fillMaxWidth().clickable(onClick=onConnect),color=Red) {
+        Row(Modifier.padding(horizontal=36.dp,vertical=18.dp),verticalAlignment=Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(if(asleep)"Card reader asleep" else "Card gifts are paused",fontSize=26.sp,fontWeight=FontWeight.Bold,color=Color.White)
+                Text(if(asleep)"Card gifts can’t go through until it’s woken up. It takes 30 seconds." else "$reason. Please let a staff member know.",
+                    fontSize=17.sp,color=Color.White,lineHeight=24.sp)
+            }
+            Surface(shape=RoundedCornerShape(16.dp),color=Color.White,modifier=Modifier.padding(start=16.dp)) {
+                Text(if(asleep)"Connect now  →" else "Details  →",Modifier.padding(horizontal=22.dp,vertical=16.dp),fontSize=21.sp,fontWeight=FontWeight.Bold,color=Red)
+            }
+        }
     }
 }
 
