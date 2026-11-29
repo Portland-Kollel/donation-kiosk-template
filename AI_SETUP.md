@@ -71,7 +71,10 @@ project (Drive, Sheets and Gmail APIs; drive.file and gmail.send only) -> prepar
 install over USB -> kiosk lock-down command (with my applicationId) -> staff menu settings ->
 connect Square, the reader and Google. Before pairing the reader: if this tablet or reader was ever used
 with the regular Square app (Square Point of Sale), have me forget the reader in that app and sign out
-(or uninstall it / clear its storage), or it can keep holding the reader.
+(or uninstall it / clear its storage), or it can keep holding the reader. Ask which reader I have
+(1st generation: micro-USB plug; 2nd generation: USB-C). If it is 1st generation, ask me for a photo of the
+reader as mounted on our kiosk and where its button is, and use it for the "Wake the card reader" picture
+(SETUP.md, "If the card reader goes to sleep"). A 2nd-generation reader does not need this.
 
 STEP 6 - TEST. First a test gift in Sandbox. Then, when I say so, one real $1 gift with my own card:
 check the thank-you email, the staff notice and the Google Sheet row, then refund it in the Square

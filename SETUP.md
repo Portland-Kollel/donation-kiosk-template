@@ -247,13 +247,24 @@ What we found with a 1st-generation reader on our kiosk:
   listens for the reader while one of Square's own screens is open. Hold the logo → PIN → **Pair a
   reader**, then press the reader's button. (Starting a donation and pressing the button on Square's black
   payment screen also works.)
-- The kiosk then shows a **Wake the card reader** screen with a drawing of the reader's button and a green
-  **Reconnect card reader** button. Anyone can fix it, with no PIN: press the small round button on the reader,
-  tap the green button and wait about 20 seconds. The screen closes by itself when the reader is ready.
-  (The photo shows our reader mounted above the tablet with its button on the top edge, right of the
-  cable plug. Replace `app/src/main/res/drawable-nodpi/reader_button_photo.jpg` with a photo of your own reader and
-  adjust the marked spot and wording in `GivingScreen.kt` (ReaderDiagram).)
-- For an unattended kiosk we recommend the **2nd-generation reader**: it stays connected for weeks.
+- The kiosk then shows a **Wake the card reader** screen with a picture of the reader's button and a green
+  **Reconnect card reader** button. Anyone can fix it, with no PIN: press the reader's button, tap the green
+  button and wait about 20 seconds. The screen closes by itself when the reader is ready. (What worked for us:
+  the tablet's Reconnect plus a press of the reader's button reconnects it in about 10–20 seconds.)
+- **This matters mainly for 1st-generation readers.** A 2nd-generation reader stays connected for weeks, so
+  this screen should rarely or never appear.
+
+#### Make the picture match your kiosk (1st-generation readers)
+
+The template ships a simple generic drawing. Every setup is different (where the reader is mounted, which
+way the cable runs, where the button ends up), so replace it with your own:
+
+1. Take a clear photo of **your** reader from where a person stands at the kiosk, in good light.
+2. Find the button on your reader. It's a small round button on one edge; note which edge and where.
+3. Ask your AI assistant: *"In GivingScreen.kt, replace the ReaderDiagram drawing with this photo (save it as
+   app/src/main/res/drawable-nodpi/reader_button_photo.jpg), circle the button in red with a 'Press here'
+   arrow at [where your button is], and change step 1 to describe exactly where the button is."*
+4. Check the result on the tablet: a stranger should be able to find the button from the picture alone.
 
 ---
 
