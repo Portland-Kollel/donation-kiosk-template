@@ -250,8 +250,9 @@ What we found with a 1st-generation reader on our kiosk:
 - The kiosk then shows a **Wake the card reader** screen with a drawing of the reader's button and a green
   **Reconnect card reader** button. Anyone can fix it, with no PIN: press the small round button on the reader,
   tap the green button and wait about 20 seconds. The screen closes by itself when the reader is ready.
-  (The drawing shows a reader mounted above the tablet with its button on the top edge, just right of the
-  cable. If your reader is mounted differently, change the wording and drawing in `GivingScreen.kt`.)
+  (The photo shows our reader mounted above the tablet with its button on the top edge, right of the
+  cable plug. Replace `app/src/main/res/drawable-nodpi/reader_button_photo.jpg` with a photo of your own reader and
+  adjust the marked spot and wording in `GivingScreen.kt` (ReaderDiagram).)
 - For an unattended kiosk we recommend the **2nd-generation reader**: it stays connected for weeks.
 
 ---

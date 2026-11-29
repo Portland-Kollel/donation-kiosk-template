@@ -313,7 +313,7 @@ fun GivingScreen(
         ReaderDiagram(Modifier.fillMaxWidth().weight(1f))
         Spacer(Modifier.height(18.dp))
         Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-            Step(1,"Press the small round button on the white card reader above the screen — top edge, just right of the cable.")
+            Step(1,"Press the small round button on the top edge of the white card reader, to the right of the cable plug (marked in red).")
             Step(2,"Tap the green button below.")
             Step(3,"Wait about 20 seconds. This page closes by itself when the reader is ready.")
         }
@@ -334,36 +334,32 @@ fun GivingScreen(
     }
 }
 
-/** Front view of the reader as mounted above the tablet: cable on the top edge, round button just right of it. */
+/**
+ * Photo of our reader as mounted above the tablet (res/drawable-nodpi/reader_button_photo.jpg), with the button marked.
+ * The button sits on the top edge, between the cable plug and the right corner. BUTTON_X/Y are fractions of the photo.
+ */
 @Composable private fun ReaderDiagram(modifier:Modifier) {
+    val buttonX=0.548f;val buttonY=0.207f
     Box(modifier,contentAlignment=Alignment.Center) {
-        androidx.compose.foundation.Canvas(Modifier.fillMaxHeight().aspectRatio(1.25f)) {
-            val u=size.width/500f // drawing units: 500 × 400
-            fun p(x:Float,y:Float)=androidx.compose.ui.geometry.Offset(x*u,y*u)
-            val grey=Color(0xFFB9C1CB);val dark=Color(0xFF4A5059);val red=Red
-            // Tablet edge below the reader.
-            drawRoundRect(Color(0xFF2B2F35),topLeft=p(40f,330f),size=androidx.compose.ui.geometry.Size(420f*u,90f*u),cornerRadius=androidx.compose.ui.geometry.CornerRadius(26f*u))
-            drawRoundRect(Color(0xFFDDE6F2),topLeft=p(58f,348f),size=androidx.compose.ui.geometry.Size(384f*u,60f*u),cornerRadius=androidx.compose.ui.geometry.CornerRadius(12f*u))
-            // Cable going up from the plug.
-            drawLine(dark,p(175f,20f),p(175f,92f),strokeWidth=16f*u)
-            // Reader body.
-            val body=androidx.compose.ui.geometry.Size(250f*u,250f*u)
-            drawRoundRect(Color.White,topLeft=p(125f,90f),size=body,cornerRadius=androidx.compose.ui.geometry.CornerRadius(40f*u))
-            drawRoundRect(grey,topLeft=p(125f,90f),size=body,cornerRadius=androidx.compose.ui.geometry.CornerRadius(40f*u),style=androidx.compose.ui.graphics.drawscope.Stroke(4f*u))
-            // Plug on the top edge.
-            drawRoundRect(dark,topLeft=p(158f,74f),size=androidx.compose.ui.geometry.Size(34f*u,26f*u),cornerRadius=androidx.compose.ui.geometry.CornerRadius(6f*u))
-            // Contactless symbol.
-            for(i in 1..3)drawArc(grey,-50f,100f,false,topLeft=p(250f-i*22f,215f-i*22f),size=androidx.compose.ui.geometry.Size(i*44f*u,i*44f*u),style=androidx.compose.ui.graphics.drawscope.Stroke(5f*u))
-            // The button, ringed in red, with an arrow from above right.
-            drawCircle(red.copy(alpha=0.18f),radius=30f*u,center=p(240f,92f))
-            drawCircle(red,radius=30f*u,center=p(240f,92f),style=androidx.compose.ui.graphics.drawscope.Stroke(5f*u))
-            drawCircle(Color(0xFFF2F4F7),radius=12f*u,center=p(240f,92f))
-            drawCircle(dark,radius=12f*u,center=p(240f,92f),style=androidx.compose.ui.graphics.drawscope.Stroke(3f*u))
-            drawLine(red,p(400f,20f),p(272f,78f),strokeWidth=9f*u,cap=androidx.compose.ui.graphics.StrokeCap.Round)
-            drawLine(red,p(272f,78f),p(300f,52f),strokeWidth=9f*u,cap=androidx.compose.ui.graphics.StrokeCap.Round)
-            drawLine(red,p(272f,78f),p(310f,84f),strokeWidth=9f*u,cap=androidx.compose.ui.graphics.StrokeCap.Round)
+        Box(Modifier.fillMaxHeight().aspectRatio(752f/664f)) {
+            Image(painterResource(R.drawable.reader_button_photo),"The card reader above the screen, with its button marked",
+                Modifier.fillMaxSize().background(Color.White,RoundedCornerShape(18.dp)),contentScale=androidx.compose.ui.layout.ContentScale.Fit)
+            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                val w=size.width;val h=size.height
+                val c=androidx.compose.ui.geometry.Offset(buttonX*w,buttonY*h);val r=0.045f*w
+                drawCircle(Red.copy(alpha=0.25f),radius=r,center=c)
+                drawCircle(Red,radius=r,center=c,style=androidx.compose.ui.graphics.drawscope.Stroke(0.009f*w))
+                val tip=androidx.compose.ui.geometry.Offset(c.x+r*0.95f,c.y-r*0.55f)
+                val tail=androidx.compose.ui.geometry.Offset(0.90f*w,0.035f*h)
+                val sw=0.014f*w;val cap=androidx.compose.ui.graphics.StrokeCap.Round
+                drawLine(Red,tail,tip,strokeWidth=sw,cap=cap)
+                drawLine(Red,tip,androidx.compose.ui.geometry.Offset(tip.x+0.055f*w,tip.y-0.005f*h),strokeWidth=sw,cap=cap)
+                drawLine(Red,tip,androidx.compose.ui.geometry.Offset(tip.x+0.035f*w,tip.y+0.05f*h),strokeWidth=sw,cap=cap)
+            }
+            Surface(Modifier.align(Alignment.TopEnd).padding(8.dp),shape=RoundedCornerShape(10.dp),color=Red) {
+                Text("Press here",Modifier.padding(horizontal=12.dp,vertical=4.dp),fontSize=22.sp,fontWeight=FontWeight.Bold,color=Color.White)
+            }
         }
-        Text("Press here",fontSize=22.sp,fontWeight=FontWeight.Bold,color=Red,modifier=Modifier.align(Alignment.TopEnd).padding(end=8.dp))
     }
 }
 
