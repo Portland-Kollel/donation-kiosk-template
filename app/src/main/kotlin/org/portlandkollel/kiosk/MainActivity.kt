@@ -35,6 +35,8 @@ class GivingState:ViewModel() {
     var coverFee by mutableStateOf(false);var feeBps by mutableIntStateOf(260);var feeFixed by mutableLongStateOf(15L)
     /** Always-visible status on the donor screen (green dot, small note, or clear reader-down notice). */
     var glance by mutableStateOf(KioskGlance(KioskGlance.Level.OK,"All systems working"))
+    /** Seconds left while the green "Reconnect card reader" button is trying (0 = not trying). */
+    var wakeSecondsLeft by mutableIntStateOf(0)
     fun clearForm(){details=GivingDetails("");coverFee=false;formEpoch++}
 }
 
@@ -119,7 +121,7 @@ class MainActivity:ComponentActivity(),DefaultLifecycleObserver {
                     Text("Weekly status email to the gift-notice addresses (Mondays after 9 am)")
                 }
             }},confirmButton={TextButton(onClick=::saveSettings){Text("Save")}},dismissButton={TextButton(onClick={settings=false}){Text("Cancel")}})
-            GivingScreen(state.amount,{state.amount=it},state.busy,state.locked,state.authorized,state.message,state.verified,::pay,::recover,state,::finishDonation,onStaffRequest={if(!state.staffUnlocked){error="";showPin=true}}) {
+            GivingScreen(state.amount,{state.amount=it},state.busy,state.locked,state.authorized,state.message,state.verified,::pay,::recover,state,::finishDonation,onStaffRequest={if(!state.staffUnlocked){error="";showPin=true}},onWakeReader=::wakeReader) {
                 if(state.staffUnlocked) StaffMenu(staffStatus,selfTestResults,testing,state.busy,onSelfTest=::selfTest,
                     onClose={state.staffUnlocked=false;settings=false;selfTestResults=null},sections=staffSections())
             }
@@ -150,7 +152,7 @@ class MainActivity:ComponentActivity(),DefaultLifecycleObserver {
             pin="";confirm="";oldPin="";newPin="";newConfirm="";error=""
         }
     }
-    private companion object {const val RESET_AFTER_MS=90_000L;const val DIM_AFTER_MS=120_000L;const val THANK_YOU_MS=15_000L;const val DIM_BRIGHTNESS=0.08f;const val GLANCE_EVERY_S=10}
+    private companion object {const val RESET_AFTER_MS=90_000L;const val DIM_AFTER_MS=120_000L;const val THANK_YOU_MS=15_000L;const val DIM_BRIGHTNESS=0.08f;const val GLANCE_EVERY_S=10;const val WAKE_SECONDS=30;const val WAKE_RETRY_EVERY_S=8}
     override fun onResume() {
         super<ComponentActivity>.onResume()
         // Back from Staff exit or tablet Settings: opening the kiosk again locks it again (no PIN, no computer).
@@ -388,6 +390,31 @@ class MainActivity:ComponentActivity(),DefaultLifecycleObserver {
             val at=java.time.ZonedDateTime.now(KioskHealth.ZONE).format(java.time.format.DateTimeFormatter.ofPattern("EEE MMM d, h:mm a",java.util.Locale.US))
             io {kiosk.vault.update {it.put("reader_auto_reconnect_at",at)}}
         } catch(e:CancellationException){throw e} catch(_:Exception){}
+    }
+    /**
+     * Green "Reconnect card reader" button on the donor screen (no PIN; it cannot charge anything). Same reconnect as
+     * the staff button, repeated for 30 seconds so the reader's own button can be pressed before or after the tap.
+     * Stops as soon as the reader is Ready. Never during a payment.
+     */
+    private var wakeJob:Job?=null
+    private fun wakeReader() {
+        if(wakeJob?.isActive==true || state.busy || state.locked)return
+        wakeJob=lifecycleScope.launch {
+            state.wakeSecondsLeft=WAKE_SECONDS
+            try {
+                if(!state.authorized && io {kiosk.session.hasCredentials()})
+                    try {withTimeoutOrNull(20_000L){authorizeSdk()}} catch(e:CancellationException){throw e} catch(_:Exception){}
+                while(state.wakeSecondsLeft>0) {
+                    if(state.authorized && state.readers.any(KioskHealth::readerReady))break
+                    if(state.authorized && (WAKE_SECONDS-state.wakeSecondsLeft)%WAKE_RETRY_EVERY_S==0)
+                        runCatching {kiosk.square.reconnect()}
+                    delay(1000);state.wakeSecondsLeft--
+                }
+            } finally {
+                state.wakeSecondsLeft=0
+                glanceJob?.cancel();checkGlance() // Clear the notice right away if the reader is back.
+            }
+        }
     }
     private fun refreshStaffStatus(){staffStatus=runCatching {KioskHealth.local(this,kiosk,state.authorized,state.readers)}.getOrElse {listOf(StaffCheck("Status",StaffCheck.Level.FAIL,"Could not read status. Payment records preserved."))}}
     private fun errorCode(e:Exception)=when(e){is RemoteFailure->"HTTP_${e.status}";is KioskError->e.code;else->"NETWORK_OR_ACCOUNT_UNAVAILABLE"}

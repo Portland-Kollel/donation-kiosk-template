@@ -247,7 +247,11 @@ What we found with a 1st-generation reader on our kiosk:
   listens for the reader while one of Square's own screens is open. Hold the logo → PIN → **Pair a
   reader**, then press the reader's button. (Starting a donation and pressing the button on Square's black
   payment screen also works.)
-- The kiosk shows a red **Card reader not found** notice when this happens, so staff notice right away.
+- The kiosk then shows a **Wake the card reader** screen with a drawing of the reader's button and a green
+  **Reconnect card reader** button. Anyone can fix it, with no PIN: press the small round button on the reader,
+  tap the green button and wait about 20 seconds. The screen closes by itself when the reader is ready.
+  (The drawing shows a reader mounted above the tablet with its button on the top edge, just right of the
+  cable. If your reader is mounted differently, change the wording and drawing in `GivingScreen.kt`.)
 - For an unattended kiosk we recommend the **2nd-generation reader**: it stays connected for weeks.
 
 ---
