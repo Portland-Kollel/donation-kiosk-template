@@ -313,19 +313,19 @@ fun GivingScreen(
             OutlinedButton(onClick=onStaff,shape=Shape,modifier=Modifier.fillMaxWidth().heightIn(min=80.dp)) {Text("Staff menu",fontSize=22.sp)}
             return@Column
         }
-        Text("It goes to sleep when it hasn’t been used for a while. It takes about 30 seconds:",fontSize=21.sp,color=Muted,textAlign=TextAlign.Center,lineHeight=30.sp)
+        Text("It goes to sleep when it hasn’t been used for a while. It takes about a minute:",fontSize=21.sp,color=Muted,textAlign=TextAlign.Center,lineHeight=30.sp)
         Spacer(Modifier.height(18.dp))
         ReaderDiagram(Modifier.fillMaxWidth().weight(1f))
         Spacer(Modifier.height(18.dp))
         Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             Step(1,"Press the small round button on the card reader (see the picture).")
             Step(2,"Tap the green button below.")
-            Step(3,"Wait about 20 seconds. This page closes by itself when the reader is ready.")
+            Step(3,"Wait up to 2 minutes. This page closes by itself when the reader is ready.")
         }
         Button(onClick=onWake,enabled=!trying,shape=RoundedCornerShape(22.dp),
             colors=ButtonDefaults.buttonColors(containerColor=Color(0xFF2E7D4F),disabledContainerColor=Color(0xFF8DBF9F),disabledContentColor=Color.White),
             modifier=Modifier.fillMaxWidth().padding(top=24.dp).height(96.dp)) {
-            Text(if(trying)"Connecting…  $secondsLeft s" else "Reconnect card reader",fontSize=28.sp,fontWeight=FontWeight.SemiBold)
+            Text(if(!trying)"Reconnect card reader" else if(secondsLeft>90)"Connecting…  $secondsLeft s" else "Still trying… press the reader button again  $secondsLeft s",fontSize=if(trying&&secondsLeft<=90)22.sp else 28.sp,textAlign=TextAlign.Center,fontWeight=FontWeight.SemiBold)
         }
         Text("Still not working after two tries? Please let a staff member know.",fontSize=17.sp,color=Muted,textAlign=TextAlign.Center,
             modifier=Modifier.padding(top=12.dp).clickable(onClick=onStaff))
@@ -383,7 +383,7 @@ fun GivingScreen(
         Row(Modifier.padding(horizontal=36.dp,vertical=18.dp),verticalAlignment=Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(if(asleep)"Card reader asleep" else "Card gifts are paused",fontSize=26.sp,fontWeight=FontWeight.Bold,color=Color.White)
-                Text(if(asleep)"Card gifts can’t go through until it’s woken up. It takes 30 seconds." else "$reason. Please let a staff member know.",
+                Text(if(asleep)"Card gifts can’t go through until it’s woken up. It takes about a minute." else "$reason. Please let a staff member know.",
                     fontSize=17.sp,color=Color.White,lineHeight=24.sp)
             }
             Surface(shape=RoundedCornerShape(16.dp),color=Color.White,modifier=Modifier.padding(start=16.dp)) {

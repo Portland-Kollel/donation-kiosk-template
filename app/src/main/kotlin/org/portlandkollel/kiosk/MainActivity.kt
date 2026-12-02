@@ -152,7 +152,7 @@ class MainActivity:ComponentActivity(),DefaultLifecycleObserver {
             pin="";confirm="";oldPin="";newPin="";newConfirm="";error=""
         }
     }
-    private companion object {const val RESET_AFTER_MS=90_000L;const val DIM_AFTER_MS=120_000L;const val THANK_YOU_MS=15_000L;const val DIM_BRIGHTNESS=0.08f;const val GLANCE_EVERY_S=10;const val WAKE_SECONDS=30;const val WAKE_RETRY_EVERY_S=8}
+    private companion object {const val RESET_AFTER_MS=90_000L;const val DIM_AFTER_MS=120_000L;const val THANK_YOU_MS=15_000L;const val DIM_BRIGHTNESS=0.08f;const val GLANCE_EVERY_S=10;const val WAKE_SECONDS=120;const val WAKE_RETRY_EVERY_S=8;const val WAKE_SQUARE_EVERY_S=30}
     override fun onResume() {
         super<ComponentActivity>.onResume()
         // Back from Staff exit or tablet Settings: opening the kiosk again locks it again (no PIN, no computer).
@@ -385,8 +385,9 @@ class MainActivity:ComponentActivity(),DefaultLifecycleObserver {
     /** Quiet reconnect: never during a payment; never shows anything to donors; noted for the staff status panel. */
     private suspend fun autoReconnect() {
         try {
-            if(!state.authorized) {if(io {kiosk.session.hasCredentials()})withTimeoutOrNull(30_000L){authorizeSdk()}}
-            else kiosk.square.reconnect()
+            // Same as the staff "Reconnect Square" button (owner: that is what wakes a long-asleep reader), then retry it.
+            if(io {kiosk.session.hasCredentials()})withTimeoutOrNull(30_000L){authorizeSdk()}
+            if(state.authorized)kiosk.square.reconnect()
             val at=java.time.ZonedDateTime.now(KioskHealth.ZONE).format(java.time.format.DateTimeFormatter.ofPattern("EEE MMM d, h:mm a",java.util.Locale.US))
             io {kiosk.vault.update {it.put("reader_auto_reconnect_at",at)}}
         } catch(e:CancellationException){throw e} catch(_:Exception){}
@@ -402,12 +403,18 @@ class MainActivity:ComponentActivity(),DefaultLifecycleObserver {
         wakeJob=lifecycleScope.launch {
             state.wakeSecondsLeft=WAKE_SECONDS
             try {
-                if(!state.authorized && io {kiosk.session.hasCredentials()})
-                    try {withTimeoutOrNull(20_000L){authorizeSdk()}} catch(e:CancellationException){throw e} catch(_:Exception){}
+                // Exactly what the staff "Reconnect Square" button does (the owner found this is what wakes a reader that
+                // has been asleep for hours), repeated every 30 s; in between, the lighter "retry the reader" every 8 s.
+                suspend fun reconnectSquare() {
+                    if(io {kiosk.session.hasCredentials()})
+                        try {withTimeoutOrNull(20_000L){authorizeSdk()}} catch(e:CancellationException){throw e} catch(_:Exception){}
+                }
+                reconnectSquare()
                 while(state.wakeSecondsLeft>0) {
                     if(state.authorized && state.readers.any(KioskHealth::readerReady))break
-                    if(state.authorized && (WAKE_SECONDS-state.wakeSecondsLeft)%WAKE_RETRY_EVERY_S==0)
-                        runCatching {kiosk.square.reconnect()}
+                    val elapsed=WAKE_SECONDS-state.wakeSecondsLeft
+                    if(elapsed>0 && elapsed%WAKE_SQUARE_EVERY_S==0)reconnectSquare()
+                    else if(state.authorized && elapsed%WAKE_RETRY_EVERY_S==0)runCatching {kiosk.square.reconnect()}
                     delay(1000);state.wakeSecondsLeft--
                 }
             } finally {

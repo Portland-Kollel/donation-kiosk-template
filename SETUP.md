@@ -250,8 +250,9 @@ What we found with a 1st-generation reader on our kiosk:
 - The kiosk then shows a big red **Card reader asleep — Connect now** notice across the top (the donation
   screen and keypad stay, so people still feel invited to give). **Connect now** opens a **Wake the card
   reader** screen with a picture of the reader's button and a green **Reconnect card reader** button. Anyone can fix it, with no PIN: press the reader's button, tap the green
-  button and wait about 20 seconds. The screen closes by itself when the reader is ready. (What worked for us:
-  the tablet's Reconnect plus a press of the reader's button reconnects it in about 10–20 seconds.)
+  button and wait up to 2 minutes. The screen closes by itself when the reader is ready. (What worked for us:
+  the staff menu's **Reconnect Square** plus a press of the reader's button reconnects it in under 20 seconds;
+  the green button runs that same Reconnect Square.)
 - **This matters mainly for 1st-generation readers.** A 2nd-generation reader stays connected for weeks, so
   this screen should rarely or never appear.
 
