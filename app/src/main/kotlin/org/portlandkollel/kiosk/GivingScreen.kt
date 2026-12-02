@@ -54,7 +54,7 @@ private val Shape = RoundedCornerShape(18.dp)
 fun GivingScreen(
     dollars:String,onDollars:(String)->Unit,busy:Boolean,locked:Boolean,authorized:Boolean,
     message:String,verifiedStatus:String?,onPay:()->Unit,onRecover:()->Unit,
-    state: GivingState, onFinish:()->Unit, onStaffRequest:()->Unit={}, setupContent:@Composable ()->Unit,
+    state: GivingState, onFinish:()->Unit, onStaffRequest:()->Unit={}, onWakeReader:()->Unit={}, setupContent:@Composable ()->Unit,
 ) {
     var page by remember(state.formEpoch) { mutableIntStateOf(0) }
     var first by remember(state.formEpoch) { mutableStateOf("") }
@@ -116,6 +116,12 @@ fun GivingScreen(
                     // Only Sandbox and setup modes are labeled; live donors see no status line.
                     if(state.sandbox || !state.live || tools)Text(if(state.sandbox) "SQUARE SANDBOX · No real money" else if(state.live) "LIVE · Real card payment" else "READER SETUP · Real donations disabled",
                         fontSize=14.sp,color=Red,fontWeight=FontWeight.SemiBold,modifier=Modifier.padding(horizontal=36.dp,vertical=6.dp))
+                    // Card reader down: the donor pages stay (the keypad invites giving) under a big red notice. "Connect now"
+                    // opens the wake-the-reader steps; they close by themselves once the reader is Ready.
+                    val readerDown=state.glance.level==KioskGlance.Level.READER_DOWN && !tools && !locked && page<3
+                    var showWake by remember(state.formEpoch) { mutableStateOf(false) }
+                    LaunchedEffect(readerDown) { if(!readerDown)showWake=false }
+                    if(readerDown && !showWake)ReaderDownBanner(state.glance.text) { showWake=true }
                     val body=Modifier.fillMaxWidth().weight(1f).padding(horizontal=36.dp,vertical=28.dp)
                     when {
                         tools -> Column(body.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
@@ -130,6 +136,7 @@ fun GivingScreen(
                                 Text(if(busy)"Checking…" else "Check payment status",fontSize=20.sp)
                             }
                         }
+                        readerDown && showWake -> ReaderDownPanel(state.glance.text,state.wakeSecondsLeft,body,onWakeReader,onStaffRequest) { showWake=false }
                         page==0 -> Column(body) {
                             Eyebrow("A little giving. A lasting impact.")
                             Heading("Please donate.\nMake a difference.",64)
@@ -248,6 +255,7 @@ fun GivingScreen(
                                 fontSize=19.sp,color=Muted,textAlign=TextAlign.Center,modifier=Modifier.fillMaxWidth().padding(top=22.dp))
                             if(state.sandbox)Text("Square’s Sandbox screen opens next. Use the simulated reader. No real money is collected.",fontSize=18.sp,color=Red,textAlign=TextAlign.Center,modifier=Modifier.fillMaxWidth().padding(top=8.dp))
                             Spacer(Modifier.weight(1f))
+                            if(readerDown)Box(Modifier.padding(bottom=16.dp)) {Notice("⚠️ The card reader is asleep, so this gift can’t go through yet. Tap Connect now at the top first.",warning=true)}
                             Primary(if(busy)"Working…" else if(state.sandbox) "Give in Square Sandbox" else if(state.live) "Give $wholeTotal  ♥" else "Real donations disabled",
                                 editable&&authorized&&valid&&(state.sandbox||state.live),onClick=onPay)
                         }
@@ -267,8 +275,119 @@ fun GivingScreen(
                         }
                     }
                 }
+                // Always-visible status, bottom right, in the page margin. Tapping it opens the staff PIN (details inside).
+                StatusIndicator(state.glance,Modifier.align(Alignment.BottomEnd).padding(end=20.dp,bottom=2.dp),onStaffRequest)
             }
             }
+            }
+        }
+    }
+}
+
+/** Green dot when all is well; a small quiet note for Sheet/email/power; a reader problem also shows the banner. */
+@Composable private fun StatusIndicator(glance:KioskGlance,modifier:Modifier,onTap:()->Unit) {
+    val ok=glance.level==KioskGlance.Level.OK
+    val color=when(glance.level) {KioskGlance.Level.OK->Color(0xFF3E9B63);KioskGlance.Level.NOTE->Color(0xFFB7791F);KioskGlance.Level.READER_DOWN->Red}
+    Row(modifier.height(26.dp).clickable(onClick=onTap).padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically,
+        horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        if(!ok)Text(glance.text,fontSize=14.sp,color=Muted)
+        Box(Modifier.size(if(ok)10.dp else 12.dp).background(color.copy(alpha=if(ok)0.7f else 1f),CircleShape))
+    }
+}
+
+/**
+ * Shown instead of the donor pages while the card reader is down. Anyone can wake it: press the small round button
+ * on the reader (top edge, right of the cable), tap the green button, wait about 20 seconds. If Square itself is
+ * signed out, only staff can fix it, so the steps are replaced by "please let a staff member know".
+ */
+@Composable private fun ReaderDownPanel(reason:String,secondsLeft:Int,modifier:Modifier,onWake:()->Unit,onStaff:()->Unit,onBack:()->Unit) {
+    val readerProblem=reason.startsWith("Card reader")
+    val trying=secondsLeft>0
+    Column(modifier,horizontalAlignment=Alignment.CenterHorizontally) {
+        TextButton(onClick=onBack,contentPadding=PaddingValues(0.dp),modifier=Modifier.align(Alignment.Start)) {Text("← Back",fontSize=20.sp,fontWeight=FontWeight.SemiBold)}
+        Eyebrow(reason)
+        Heading(if(readerProblem)"Wake the card reader" else "Card gifts are paused",56,TextAlign.Center)
+        if(!readerProblem) {
+            Text("Square needs a staff member to sign in again. Please let a staff member know.",fontSize=24.sp,color=Muted,textAlign=TextAlign.Center,lineHeight=34.sp)
+            Spacer(Modifier.weight(1f))
+            OutlinedButton(onClick=onStaff,shape=Shape,modifier=Modifier.fillMaxWidth().heightIn(min=80.dp)) {Text("Staff menu",fontSize=22.sp)}
+            return@Column
+        }
+        Text("It goes to sleep when it hasn’t been used for a while. It takes about a minute:",fontSize=21.sp,color=Muted,textAlign=TextAlign.Center,lineHeight=30.sp)
+        Spacer(Modifier.height(18.dp))
+        ReaderDiagram(Modifier.fillMaxWidth().weight(1f))
+        Spacer(Modifier.height(18.dp))
+        Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+            Step(1,"Press the small round button on the card reader (see the picture).")
+            Step(2,"Tap the green button below.")
+            Step(3,"Wait up to 2 minutes. This page closes by itself when the reader is ready.")
+        }
+        Button(onClick=onWake,enabled=!trying,shape=RoundedCornerShape(22.dp),
+            colors=ButtonDefaults.buttonColors(containerColor=Color(0xFF2E7D4F),disabledContainerColor=Color(0xFF8DBF9F),disabledContentColor=Color.White),
+            modifier=Modifier.fillMaxWidth().padding(top=24.dp).height(96.dp)) {
+            Text(if(!trying)"Reconnect card reader" else if(secondsLeft>90)"Connecting…  $secondsLeft s" else "Still trying… press the reader button again  $secondsLeft s",fontSize=if(trying&&secondsLeft<=90)22.sp else 28.sp,textAlign=TextAlign.Center,fontWeight=FontWeight.SemiBold)
+        }
+        Text("Still not working after two tries? Please let a staff member know.",fontSize=17.sp,color=Muted,textAlign=TextAlign.Center,
+            modifier=Modifier.padding(top=12.dp).clickable(onClick=onStaff))
+    }
+}
+
+@Composable private fun Step(number:Int,text:String) {
+    Row(verticalAlignment=Alignment.CenterVertically) {
+        Surface(shape=CircleShape,color=Blue) {Box(Modifier.size(40.dp),contentAlignment=Alignment.Center) {Text("$number",fontSize=20.sp,fontWeight=FontWeight.Bold,color=Color.White)}}
+        Text(text,fontSize=21.sp,lineHeight=29.sp,modifier=Modifier.padding(start=16.dp))
+    }
+}
+
+/**
+ * GENERIC PLACEHOLDER drawing of a Square Reader with its button marked. Every kiosk mounts its reader differently:
+ * replace this with a photo of YOUR reader as mounted (see SETUP.md, "If the card reader goes to sleep"), and update
+ * the wording of step 1 above to say exactly where the button is.
+ */
+@Composable private fun ReaderDiagram(modifier:Modifier) {
+    Box(modifier,contentAlignment=Alignment.Center) {
+        androidx.compose.foundation.Canvas(Modifier.fillMaxHeight().aspectRatio(1.25f)) {
+            val u=size.width/500f // drawing units: 500 × 400
+            fun p(x:Float,y:Float)=androidx.compose.ui.geometry.Offset(x*u,y*u)
+            val grey=Color(0xFFB9C1CB);val dark=Color(0xFF4A5059);val red=Red
+            // Tablet edge below the reader.
+            drawRoundRect(Color(0xFF2B2F35),topLeft=p(40f,330f),size=androidx.compose.ui.geometry.Size(420f*u,90f*u),cornerRadius=androidx.compose.ui.geometry.CornerRadius(26f*u))
+            drawRoundRect(Color(0xFFDDE6F2),topLeft=p(58f,348f),size=androidx.compose.ui.geometry.Size(384f*u,60f*u),cornerRadius=androidx.compose.ui.geometry.CornerRadius(12f*u))
+            // Cable going up from the plug.
+            drawLine(dark,p(175f,20f),p(175f,92f),strokeWidth=16f*u)
+            // Reader body.
+            val body=androidx.compose.ui.geometry.Size(250f*u,250f*u)
+            drawRoundRect(Color.White,topLeft=p(125f,90f),size=body,cornerRadius=androidx.compose.ui.geometry.CornerRadius(40f*u))
+            drawRoundRect(grey,topLeft=p(125f,90f),size=body,cornerRadius=androidx.compose.ui.geometry.CornerRadius(40f*u),style=androidx.compose.ui.graphics.drawscope.Stroke(4f*u))
+            // Plug on the top edge.
+            drawRoundRect(dark,topLeft=p(158f,74f),size=androidx.compose.ui.geometry.Size(34f*u,26f*u),cornerRadius=androidx.compose.ui.geometry.CornerRadius(6f*u))
+            // Contactless symbol.
+            for(i in 1..3)drawArc(grey,-50f,100f,false,topLeft=p(250f-i*22f,215f-i*22f),size=androidx.compose.ui.geometry.Size(i*44f*u,i*44f*u),style=androidx.compose.ui.graphics.drawscope.Stroke(5f*u))
+            // The button, ringed in red, with an arrow from above right.
+            drawCircle(red.copy(alpha=0.18f),radius=30f*u,center=p(240f,92f))
+            drawCircle(red,radius=30f*u,center=p(240f,92f),style=androidx.compose.ui.graphics.drawscope.Stroke(5f*u))
+            drawCircle(Color(0xFFF2F4F7),radius=12f*u,center=p(240f,92f))
+            drawCircle(dark,radius=12f*u,center=p(240f,92f),style=androidx.compose.ui.graphics.drawscope.Stroke(3f*u))
+            drawLine(red,p(400f,20f),p(272f,78f),strokeWidth=9f*u,cap=androidx.compose.ui.graphics.StrokeCap.Round)
+            drawLine(red,p(272f,78f),p(300f,52f),strokeWidth=9f*u,cap=androidx.compose.ui.graphics.StrokeCap.Round)
+            drawLine(red,p(272f,78f),p(310f,84f),strokeWidth=9f*u,cap=androidx.compose.ui.graphics.StrokeCap.Round)
+        }
+        Text("Press here",fontSize=22.sp,fontWeight=FontWeight.Bold,color=Red,modifier=Modifier.align(Alignment.TopEnd).padding(end=8.dp))
+    }
+}
+
+/** Big red notice across the top of every donor page while the reader is down; "Connect now" opens the steps. */
+@Composable private fun ReaderDownBanner(reason:String,onConnect:()->Unit) {
+    val asleep=reason.startsWith("Card reader")
+    Surface(Modifier.fillMaxWidth().clickable(onClick=onConnect),color=Red) {
+        Row(Modifier.padding(horizontal=36.dp,vertical=18.dp),verticalAlignment=Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(if(asleep)"Card reader asleep" else "Card gifts are paused",fontSize=26.sp,fontWeight=FontWeight.Bold,color=Color.White)
+                Text(if(asleep)"Card gifts can’t go through until it’s woken up. It takes about a minute." else "$reason. Please let a staff member know.",
+                    fontSize=17.sp,color=Color.White,lineHeight=24.sp)
+            }
+            Surface(shape=RoundedCornerShape(16.dp),color=Color.White,modifier=Modifier.padding(start=16.dp)) {
+                Text(if(asleep)"Connect now  →" else "Details  →",Modifier.padding(horizontal=22.dp,vertical=16.dp),fontSize=21.sp,fontWeight=FontWeight.Bold,color=Red)
             }
         }
     }
