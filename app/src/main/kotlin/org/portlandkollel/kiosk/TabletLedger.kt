@@ -15,9 +15,11 @@ class TabletLedger(private val vault:StandaloneVault) {
         return (0 until values.length()).map {values.getJSONObject(it)}
     }
     /** [cents] is the full charge; [feeCents] is the donor-covered card fee included in it (gift = cents - feeCents). */
-    fun reserve(cents:Long,details:GivingDetails,location:String,environment:String,feeCents:Long=0):JSONObject=vault.update {root ->
+    /** [lines] (event checkout only) must add up to [cents]; their covered fees must add up to [feeCents]. */
+    fun reserve(cents:Long,details:GivingDetails,location:String,environment:String,feeCents:Long=0,lines:List<ChargedLine>?=null):JSONObject=vault.update {root ->
         check(root.optString("active").isEmpty());DonationPolicy().validate(cents);details.validate()
         check(feeCents in 0 until cents)
+        if(lines!=null)check(lines.isNotEmpty() && lines.size<=EventCheckout.MAX_LINES && lines.sumOf {it.cents}==cents && lines.sumOf {it.feeCents}==feeCents && lines.all {it.cents>0})
         val donor=details.normalized()
         val record=JSONObject().put("id",UUID.randomUUID().toString()).put("sdk_attempt_id",UUID.randomUUID().toString()).put("cents",cents)
             .put("fee_cents",feeCents).put("gift_cents",cents-feeCents)
@@ -26,6 +28,8 @@ class TabletLedger(private val vault:StandaloneVault) {
                 .put("first_name",donor.firstName).put("last_name",donor.lastName).put("phone",donor.phone)
                 .put("street",donor.street).put("city",donor.city).put("state",donor.state).put("zip",donor.zip))
             .put("sheet_done",false).put("email_status",if(donor.thankYou)"PENDING" else "NONE").put("staff_notice","PENDING")
+        if(lines!=null)record.put("lines",org.json.JSONArray(lines.map {JSONObject().put("label",it.choice.label).put("product",it.choice.product)
+            .put("class",it.choice.qbClass).put("donation",it.choice.donation).put("description",it.description).put("cents",it.cents).put("fee_cents",it.feeCents)}))
         root.getJSONArray("records").put(record);root.put("active",record.getString("id"));JSONObject(record.toString())
     }
     fun importLegacy(dispatch:SquareDispatch,details:JSONObject,location:String,environment:String,created:Long,requestKey:String?):JSONObject=vault.update {root ->
@@ -41,9 +45,9 @@ class TabletLedger(private val vault:StandaloneVault) {
     }
     fun change(id:String,block:(JSONObject)->Unit)=vault.update {root ->
         val row=records(root).single {it.getString("id")==id}
-        val immutable=listOf("id","sdk_attempt_id","cents","created","environment","location","details")
-        val before=immutable.map {row.get(it).toString()};block(row)
-        check(immutable.map {row.get(it).toString()}==before) {"IMMUTABLE_DONATION"}
+        val immutable=listOf("id","sdk_attempt_id","cents","created","environment","location","details","lines")
+        val before=immutable.map {row.opt(it)?.toString()};block(row)
+        check(immutable.map {row.opt(it)?.toString()}==before) {"IMMUTABLE_DONATION"}
     }
     fun verified(id:String,payment:JSONObject)=vault.update {root ->
         val row=records(root).single {it.getString("id")==id}
@@ -57,8 +61,12 @@ class TabletLedger(private val vault:StandaloneVault) {
     /** Every terminal outcome (completed, failed, canceled) gets one Sheet row; only completed gifts email the donor. */
     private fun finalize(root:JSONObject,row:JSONObject,timestamp:String) {
         // Completed gifts also get the next row (and K-receipt number) on the QuickBooks import tab.
+        // An event order uses one row per line, all with the same receipt number (one QuickBooks sales receipt).
         if(row.getString("status")=="COMPLETED" && !row.has("qb_row")) {
-            val next=root.optInt("next_qb_row",2);row.put("qb_row",next);root.put("next_qb_row",next+1)
+            val next=root.optInt("next_qb_row",2);val count=row.optJSONArray("lines")?.length()?:1
+            // Receipt numbers used to be 999 + row, so the counter continues that sequence without a gap.
+            val receipt=root.optInt("next_receipt",999+next)
+            row.put("qb_row",next).put("receipt_no",receipt);root.put("next_qb_row",next+count).put("next_receipt",receipt+1)
         }
         if(!row.has("sheet_row")) {
             row.put("sheet_row",root.getInt("next_row"));root.put("next_row",root.getInt("next_row")+1)

@@ -149,12 +149,19 @@ internal class GoogleDonations(private val context:Context,private val vault:Sta
         putSheet(token,id,range,values)
     }
     private fun money(cents:Long)=java.math.BigDecimal(cents).movePointLeft(2)
+    /** Event-checkout lines (null for a normal single gift). */
+    private fun orderLines(record:JSONObject)=record.optJSONArray("lines")?.let {a -> (0 until a.length()).map {a.getJSONObject(it)}}
+    private fun cents(value:Long)=org.portlandkollel.kiosk.core.GivingSafety.formatCents(value)
+    /** "Donation $58.30 (incl. $4.30 card fee)" lines for emails. */
+    private fun lineList(lines:List<JSONObject>)=lines.joinToString("") {
+        "  • ${it.getString("label")}"+it.optString("description").takeIf {d->d.isNotBlank()}?.let {d->" ($d)"}.orEmpty()+
+            ": ${cents(it.getLong("cents"))}"+it.optLong("fee_cents").takeIf {f->f>0}?.let {f->" (incl. ${cents(f)} card fee)"}.orEmpty()+"\r\n"}
     private fun putSheet(token:String,id:String,range:String,values:JSONArray)=request("https://sheets.googleapis.com/v4/spreadsheets/$id/values/"+StandaloneHttp.encode(range)+"?valueInputOption=RAW","PUT",token,JSONObject().put("values",JSONArray().put(values)))
     private fun sheet(token:String,id:String,record:JSONObject) {
         val details=record.getJSONObject("details");val row=record.getInt("sheet_row")
         val total=record.getLong("cents");val fee=record.optLong("fee_cents",0)
         fun d(key:String)=details.optString(key)
-        val receipt=if(record.has("qb_row"))receiptNo(record.getInt("qb_row")) else ""
+        val receipt=if(record.has("receipt_no"))"K-${record.getInt("receipt_no")}" else if(record.has("qb_row"))receiptNo(record.getInt("qb_row")) else ""
         val activity=JSONArray(listOf<Any>(record.getString("confirmed_date"),
             if(record.optBoolean("no_charge"))"CANCELED (no charge)" else record.getString("status"),
             money(record.optLong("gift_cents",total-fee)),money(fee),money(total),
@@ -167,10 +174,21 @@ internal class GoogleDonations(private val context:Context,private val vault:Sta
             val qbRow=record.getInt("qb_row")
             val customer=if(details.optBoolean("anonymous"))"Anonymous Donor" else d("name").ifBlank {"Kiosk Donor"}
             val date=java.time.OffsetDateTime.parse(record.getString("confirmed_date")).format(java.time.format.DateTimeFormatter.ofPattern("MM/dd/yyyy",java.util.Locale.US))
-            val quickBooks=JSONArray(listOf<Any>(receipt,customer,date,vault.read().optString("qb_deposit_to").ifBlank {"Undeposited Funds"},"Credit Card",
-                record.optString("payment_id"),d("street"),d("city"),d("state"),d("zip"),d("honor"),d("email"),QB_PRODUCT,QB_CLASS,
-                "Tablet kiosk donation"+d("honor").takeIf {it.isNotBlank()}?.let {" — $it"}.orEmpty(),money(total),"Kiosk"))
-            putRow(token,id,tabRange(QB_TAB,"A$qbRow:${col(QB_HEADERS.size)}$qbRow"),quickBooks,0,moneyColumns=setOf(QB_AMOUNT))
+            val depositTo=vault.read().optString("qb_deposit_to").ifBlank {"Undeposited Funds"}
+            val honor=d("honor").takeIf {it.isNotBlank()}?.let {" — $it"}.orEmpty()
+            fun qbLine(product:String,qbClass:String,description:String,cents:Long)=JSONArray(listOf<Any>(receipt,customer,date,depositTo,"Credit Card",
+                record.optString("payment_id"),d("street"),d("city"),d("state"),d("zip"),d("honor"),d("email"),product,qbClass,description,money(cents),"Kiosk"))
+            // Event order: one row per line, same receipt number → one QuickBooks sales receipt with several lines.
+            val lines=orderLines(record)
+            val rows=if(lines==null)listOf(qbLine(QB_PRODUCT,QB_CLASS,"Tablet kiosk donation$honor",total))
+                else lines.map {line ->
+                    val extra=line.optString("description").takeIf {it.isNotBlank()}?.let {" — $it"}.orEmpty()
+                    val fee=line.optLong("fee_cents").takeIf {it>0}?.let {" (incl. ${org.portlandkollel.kiosk.core.GivingSafety.formatCents(it)} card fee)"}.orEmpty()
+                    qbLine(line.getString("product"),line.optString("class"),
+                        (if(line.optBoolean("donation"))"Tablet kiosk donation$honor" else "Tablet kiosk — ${line.getString("label")}")+extra+fee,line.getLong("cents"))
+                }
+            rows.forEachIndexed {i,values -> val r=qbRow+i
+                putRow(token,id,tabRange(QB_TAB,"A$r:${col(QB_HEADERS.size)}$r"),values,0,moneyColumns=setOf(QB_AMOUNT))}
         }
         TabletLedger(vault).change(record.getString("id")){it.put("sheet_done",true)}
     }
@@ -205,11 +223,12 @@ internal class GoogleDonations(private val context:Context,private val vault:Sta
         val details=record.getJSONObject("details");val sandbox=record.getString("environment")=="sandbox"
         val outcome=if(record.optBoolean("no_charge"))"CANCELED (no charge)" else record.getString("status")
         val amount=org.portlandkollel.kiosk.core.GivingSafety.formatCents(record.getLong("cents"))
-        val subject=(if(sandbox)"[Sandbox] " else "")+"Kiosk gift $outcome: $amount"+details.getString("name").takeIf {it.isNotBlank()}?.let {" from $it"}.orEmpty()
+        val subject=(if(sandbox)"[Sandbox] " else "")+(if(record.has("lines"))"Kiosk order" else "Kiosk gift")+" $outcome: $amount"+details.getString("name").takeIf {it.isNotBlank()}?.let {" from $it"}.orEmpty()
         // amount above is the full charge; the body itemizes any donor-covered card fee.
         val text=(if(sandbox)"SANDBOX TEST — no real money.\r\n\r\n" else "")+
             "Outcome: $outcome\r\nAmount: $amount\r\nDate: ${record.optString("confirmed_date")}\r\n"+
             (if(record.optLong("fee_cents",0)>0)"Gift: ${org.portlandkollel.kiosk.core.GivingSafety.formatCents(record.optLong("gift_cents"))} + card fee covered by donor ${org.portlandkollel.kiosk.core.GivingSafety.formatCents(record.optLong("fee_cents"))}\r\n" else "")+
+            (orderLines(record)?.let {"Event checkout lines:\r\n"+lineList(it)} ?: "")+
             "Anonymous: ${if(details.optBoolean("anonymous"))"yes (no tax receipt)" else "no"}\r\n"+
             "First name: ${details.optString("first_name").ifBlank {details.getString("name")}.ifBlank {"(none)"}}\r\nLast name: ${details.optString("last_name").ifBlank {"(none)"}}\r\n"+
             "Email: ${details.getString("email").ifBlank {"(none)"}}\r\nCell: ${details.optString("phone").ifBlank {"(none)"}}\r\n"+
@@ -230,11 +249,20 @@ internal class GoogleDonations(private val context:Context,private val vault:Sta
         val subject=if(record.getString("environment")=="sandbox")"[Sandbox test] Thank you for your gift to Portland Kollel" else "Thank you for your gift to Portland Kollel"
         val greeting=details.optString("first_name").ifBlank {details.optString("name")}.let {if(it.isBlank())"Dear friend," else "Dear $it,"}
         val date=java.time.OffsetDateTime.parse(record.getString("confirmed_date")).format(java.time.format.DateTimeFormatter.ofPattern("MMMM d, yyyy",java.util.Locale.US))
-        val text=(if(record.getString("environment")=="sandbox")"SANDBOX TEST — No real money was charged.\r\n\r\n" else "")+"$greeting\r\n\r\n"+
-            "Thank you for your generous gift of ${org.portlandkollel.kiosk.core.GivingSafety.formatCents(record.getLong("cents"))} to Portland Kollel on $date.\r\n"+
+        val lines=orderLines(record)
+        // Only donation lines are tax-deductible; event tickets, lulav & etrog etc. are purchases.
+        val donated=lines?.filter {it.optBoolean("donation")}?.sumOf {it.getLong("cents")}
+        val opening=if(lines==null)"Thank you for your generous gift of ${cents(record.getLong("cents"))} to Portland Kollel on $date.\r\n"
+            else "Thank you for your payment of ${cents(record.getLong("cents"))} to Portland Kollel on $date:\r\n"+lineList(lines)
+        val receiptNote=when {
+            lines==null -> "Your tax-deductible receipt will be sent to you at the end of the year.\r\n\r\n"
+            donated!=null && donated>0 -> "Your tax-deductible receipt for your donation of ${cents(donated)} will be sent to you at the end of the year. The other items are purchases and are not tax-deductible.\r\n\r\n"
+            else -> ""
+        }
+        val text=(if(record.getString("environment")=="sandbox")"SANDBOX TEST — No real money was charged.\r\n\r\n" else "")+"$greeting\r\n\r\n"+opening+
             (if(details.getString("honor").isNotBlank())"In honor / memory of: ${details.getString("honor")}\r\n" else "")+
             "\r\nYour support helps Torah learning and Jewish connection in our community.\r\n\r\n"+
-            "Your tax-deductible receipt will be sent to you at the end of the year.\r\n\r\nWith gratitude,\r\nPortland Kollel\r\n"
+            receiptNote+"With gratitude,\r\nPortland Kollel\r\n"
         // The Sheet's email-status column is refreshed after every change.
         sendOnce(token,id,"email_status",listOf(details.getString("email")),subject,text) {it.put("sheet_done",false)}
     }

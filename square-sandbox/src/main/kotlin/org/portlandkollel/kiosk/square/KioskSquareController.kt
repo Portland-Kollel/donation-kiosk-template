@@ -75,7 +75,8 @@ class KioskSquareController(application: Application, val mode: KioskMode, appli
         val j = JSONObject(String(bytes, Charsets.UTF_8))
         return SquareDispatch(j.getString("id"), j.getString("sdk_attempt_id"), j.getLong("cents"))
     }
-    @Synchronized fun start(dispatch: SquareDispatch, done: (SandboxSdkOutcome) -> Unit) {
+    /** [note] is a short non-personal description shown on the payment in Square (e.g. "Kiosk donation"). */
+    @Synchronized fun start(dispatch: SquareDispatch, note: String = "Kiosk donation", done: (SandboxSdkOutcome) -> Unit) {
         GivingSafety.requirePayment(mode, realChargesEnabled) // BEFORE journal or any payment SDK call.
         check(MobilePaymentsSdk.isSandboxEnvironment() == (mode == KioskMode.SANDBOX))
         check(pending() == null)
@@ -84,7 +85,7 @@ class KioskSquareController(application: Application, val mode: KioskMode, appli
         try { stream.write(bytes); stream.fd.sync(); file.finishWrite(stream); check(pending() == dispatch) }
         catch (e: Exception) { file.failWrite(stream); throw e }
         val parameters = PaymentParameters.Builder(amount = Money(dispatch.cents, CurrencyCode.USD), processingMode = ProcessingMode.ONLINE_ONLY,
-            allowCardSurcharge = false, paymentAttemptId = dispatch.sdkAttemptId).referenceId(dispatch.referenceId).autocomplete(true).build()
+            allowCardSurcharge = false, paymentAttemptId = dispatch.sdkAttemptId).referenceId(dispatch.referenceId).note(note.take(200)).autocomplete(true).build()
         try {
             // Sandbox has no physical reader: always offer Square's simulated reader before the payment screen.
             if (mode == KioskMode.SANDBOX) runCatching { MockReaderUI.show() }

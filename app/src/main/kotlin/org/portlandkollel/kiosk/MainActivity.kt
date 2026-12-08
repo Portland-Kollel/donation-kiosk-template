@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.material3.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -37,7 +38,11 @@ class GivingState:ViewModel() {
     var glance by mutableStateOf(KioskGlance(KioskGlance.Level.OK,"All systems working"))
     /** Seconds left while the green "Reconnect card reader" button is trying (0 = not trying). */
     var wakeSecondsLeft by mutableIntStateOf(0)
-    fun clearForm(){details=GivingDetails("");coverFee=false;formEpoch++}
+    /** Event checkout: the order being built (null = normal single gift), the staff-edited choices and the event session. */
+    var order by mutableStateOf<List<OrderLine>?>(null)
+    var choices by mutableStateOf(EventCheckout.DEFAULT_CHOICES);var defaultChoice by mutableIntStateOf(0)
+    var eventActive by mutableStateOf(false)
+    fun clearForm(){details=GivingDetails("");coverFee=false;order=null;formEpoch++}
 }
 
 /** All everyday authority, verification and recovery live here/on tablet; no USB or local host. */
@@ -51,6 +56,9 @@ class MainActivity:ComponentActivity(),DefaultLifecycleObserver {
     private var feePercent by mutableStateOf("2.6");private var feeCents by mutableStateOf("15");private var depositTo by mutableStateOf("Undeposited Funds")
     private var callbackOrigin by mutableStateOf("");private var weeklyStatus by mutableStateOf(true)
     private var staffStatus by mutableStateOf<List<StaffCheck>>(emptyList());private var selfTestResults by mutableStateOf<List<StaffCheck>?>(null);private var testing by mutableStateOf(false)
+    private var choicesEditing by mutableStateOf(false);private val editChoices=mutableStateListOf<CheckoutChoice>();private var editDefault by mutableIntStateOf(0);private var choicesError by mutableStateOf("")
+    /** Event session end (ms); until then "Next order" and the start-screen Event checkout button need no PIN. */
+    private var eventUntil=0L
     private var confirmRemoveLockdown by mutableStateOf(false);private var changingPin by mutableStateOf(false);private var oldPin by mutableStateOf("");private var newPin by mutableStateOf("");private var newConfirm by mutableStateOf("")
     private val permissions=registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         state.message=if(it.values.all {v->v})"Permissions ready. Authorize Square next." else "Check reader permissions in Android settings."
@@ -78,7 +86,8 @@ class MainActivity:ComponentActivity(),DefaultLifecycleObserver {
             getSystemService(android.app.KeyguardManager::class.java).requestDismissKeyguard(this,null)
         }
         state.sandbox=kiosk.mode==KioskMode.SANDBOX;state.live=!state.sandbox&&BuildConfig.REAL_CHARGES_ENABLED
-        kiosk.vault.read().let {state.feeBps=it.optInt("fee_bps",260);state.feeFixed=it.optLong("fee_fixed_cents",15)}
+        kiosk.vault.read().let {state.feeBps=it.optInt("fee_bps",260);state.feeFixed=it.optLong("fee_fixed_cents",15);loadChoices(it);eventUntil=it.optLong("event_until",0L)}
+        state.eventActive=System.currentTimeMillis()<eventUntil
         restore()
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
         lifecycleScope.launch {repeatOnLifecycle(Lifecycle.State.RESUMED) {while(true){delay(1000);idleTick()}}}
@@ -121,7 +130,27 @@ class MainActivity:ComponentActivity(),DefaultLifecycleObserver {
                     Text("Weekly status email to the gift-notice addresses (Mondays after 9 am)")
                 }
             }},confirmButton={TextButton(onClick=::saveSettings){Text("Save")}},dismissButton={TextButton(onClick={settings=false}){Text("Cancel")}})
-            GivingScreen(state.amount,{state.amount=it},state.busy,state.locked,state.authorized,state.message,state.verified,::pay,::recover,state,::finishDonation,onStaffRequest={if(!state.staffUnlocked){error="";showPin=true}},onWakeReader=::wakeReader) {
+            if(choicesEditing && state.staffUnlocked) AlertDialog(onDismissRequest={choicesEditing=false},title={Text("Checkout choices")},text={Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Shown in the dropdown on each Event checkout line. The default is what a new line starts on. Product/Service and Class must match QuickBooks exactly.")
+                editChoices.toList().forEachIndexed { i,c ->
+                    HorizontalDivider(Modifier.padding(vertical=10.dp))
+                    Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                        RadioButton(editDefault==i,{editDefault=i});Text(if(editDefault==i)"Default" else "Make default")
+                        Spacer(Modifier.weight(1f))
+                        if(editChoices.size>1)TextButton(onClick={editChoices.removeAt(i);if(editDefault>=editChoices.size||editDefault>i)editDefault=(editDefault-1).coerceAtLeast(0)}){Text("Remove")}
+                    }
+                    OutlinedTextField(c.label,{editChoices[i]=c.copy(label=it.take(40))},label={Text("Name on the tablet")},singleLine=true)
+                    OutlinedTextField(c.product,{editChoices[i]=c.copy(product=it.take(100))},label={Text("QuickBooks Product/Service")},singleLine=true)
+                    OutlinedTextField(c.qbClass,{editChoices[i]=c.copy(qbClass=it.take(100))},label={Text("QuickBooks Class · optional")},singleLine=true)
+                    Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){Checkbox(c.donation,{editChoices[i]=c.copy(donation=it)});Text("Tax-deductible donation (gets the card fee)")}
+                    Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){Checkbox(c.askDescription,{editChoices[i]=c.copy(askDescription=it)});Text("Ask for a short description")}
+                }
+                if(editChoices.size<EventCheckout.MAX_CHOICES)TextButton(onClick={editChoices.add(CheckoutChoice("",""))}){Text("+ Add a choice")}
+                TextButton(onClick={editChoices.clear();editChoices.addAll(EventCheckout.DEFAULT_CHOICES);editDefault=0}){Text("Reset to the starting list")}
+                if(choicesError.isNotEmpty())Text(choicesError,color=androidx.compose.ui.graphics.Color(0xFFCC4B32))
+            }},confirmButton={TextButton(onClick=::saveChoices){Text("Save")}},dismissButton={TextButton(onClick={choicesEditing=false}){Text("Cancel")}})
+            GivingScreen(state.amount,{state.amount=it},state.busy,state.locked,state.authorized,state.message,state.verified,::pay,::recover,state,::finishDonation,onStaffRequest={if(!state.staffUnlocked){error="";showPin=true}},onWakeReader=::wakeReader,
+                onStartOrder=::startOrder,onNextOrder=::nextOrder) {
                 if(state.staffUnlocked) StaffMenu(staffStatus,selfTestResults,testing,state.busy,onSelfTest=::selfTest,
                     onClose={state.staffUnlocked=false;settings=false;selfTestResults=null},sections=staffSections())
             }
@@ -140,6 +169,7 @@ class MainActivity:ComponentActivity(),DefaultLifecycleObserver {
     private var ticks=0
     private fun idleTick() {
         ticks++
+        val eventOn=System.currentTimeMillis()<eventUntil;if(state.eventActive!=eventOn)state.eventActive=eventOn
         if(state.staffUnlocked && ticks%5==0)refreshStaffStatus()
         if(ticks%GLANCE_EVERY_S==1)checkGlance()
         val idle=System.currentTimeMillis()-lastTouch
@@ -148,7 +178,7 @@ class MainActivity:ComponentActivity(),DefaultLifecycleObserver {
         if(state.verified in setOf("COMPLETED","FAILED","CANCELED") && idle>=THANK_YOU_MS) {idleHandled=true;finishDonation();return}
         if(!state.locked && idle>=RESET_AFTER_MS) {
             idleHandled=true // Never interrupts a saved payment: locked records stay until verified/closed.
-            state.clearForm();state.amount="18";state.staffUnlocked=false;settings=false;showPin=false;changingPin=false;selfTestResults=null
+            state.clearForm();state.amount="18";state.staffUnlocked=false;settings=false;showPin=false;changingPin=false;selfTestResults=null;choicesEditing=false
             pin="";confirm="";oldPin="";newPin="";newConfirm="";error=""
         }
     }
@@ -201,7 +231,7 @@ class MainActivity:ComponentActivity(),DefaultLifecycleObserver {
         task {
             val ok=io {val access=StaffAccess(this@MainActivity);if(!access.configured()){access.create(entered,confirmation);true}else access.verify(entered)}
             confirmation.fill('\u0000')
-            if(ok){state.staffUnlocked=true;showPin=false;error="";selfTestResults=null;refreshStaffStatus();lifecycleScope.launch {delay(60000);state.staffUnlocked=false;settings=false}}else error="PIN not accepted; wait after five failed attempts."
+            if(ok){state.staffUnlocked=true;showPin=false;error="";selfTestResults=null;refreshStaffStatus();lifecycleScope.launch {delay(60000);while(settings||choicesEditing)delay(1000);state.staffUnlocked=false;settings=false}}else error="PIN not accepted; wait after five failed attempts."
         }
     }
     private fun editSettings(){env=kiosk.config.optString("environment","sandbox");appId=kiosk.config.optString("application_id");location=kiosk.config.optString("location_id");googleAccount=kiosk.vault.read().optString("google_account");notifyEmails=kiosk.vault.read().optString("notify_emails");kiosk.vault.read().let {feePercent=java.math.BigDecimal(it.optInt("fee_bps",260)).movePointLeft(2).stripTrailingZeros().toPlainString();feeCents=it.optLong("fee_fixed_cents",15).toString();depositTo=it.optString("qb_deposit_to").ifBlank {"Undeposited Funds"}};callbackOrigin=kiosk.config.optString("callback_origin");weeklyStatus=kiosk.vault.read().optBoolean("weekly_status",true);settings=true}
@@ -254,15 +284,19 @@ class MainActivity:ComponentActivity(),DefaultLifecycleObserver {
     }
     private fun pay()=task {
         GivingSafety.requirePayment(kiosk.mode,BuildConfig.REAL_CHARGES_ENABLED);check(!state.locked && !legacyPending())
-        state.details.validate();val gift=DonationPolicy().parse(state.amount);val donor=state.details.normalized()
-        val fee=if(state.coverFee)FeePolicy(state.feeBps,state.feeFixed).coverFor(gift) else 0L
+        state.details.validate();val donor=state.details.normalized()
+        val fees=FeePolicy(state.feeBps,state.feeFixed);val order=state.order
+        // Event checkout: the covered fee goes on the donation line; the lines always add up to the one charge.
+        val lines=order?.let {EventCheckout.charge(it,state.coverFee&&EventCheckout.canCoverFee(it),fees)}
+        val gift=if(order!=null)EventCheckout.subtotal(order) else DonationPolicy().parse(state.amount)
+        val fee=lines?.sumOf {it.feeCents}?:(if(state.coverFee)fees.coverFor(gift) else 0L)
         val cents=gift+fee;DonationPolicy().validate(cents)
         authorizeSdk()
         val loc=io {kiosk.session.location()}
-        val record=io {kiosk.ledger.reserve(cents,donor,loc,kiosk.config.getString("environment"),fee)}
+        val record=io {kiosk.ledger.reserve(cents,donor,loc,kiosk.config.getString("environment"),fee,lines)}
         state.locked=true;state.message=if(state.sandbox)"Complete the Square test payment. This original attempt is saved." else "Complete the card payment on the reader. This original attempt is saved."
         io {kiosk.ledger.change(record.getString("id")){it.put("status","LAUNCHED")}}
-        kiosk.square.start(SquareDispatch(record.getString("id"),record.getString("sdk_attempt_id"),cents)) {outcome ->
+        kiosk.square.start(SquareDispatch(record.getString("id"),record.getString("sdk_attempt_id"),cents),EventCheckout.squareNote(lines)) {outcome ->
             when(outcome) {
                 is SandboxSdkOutcome.NeedsBackendVerification -> verify(outcome.paymentId)
                 is SandboxSdkOutcome.NeedsRecovery -> {TabletSyncWorker.now(this);watchForNoCharge()}
@@ -326,7 +360,10 @@ class MainActivity:ComponentActivity(),DefaultLifecycleObserver {
         io {kiosk.ledger.verified(original.getString("id"),payment)};restore();TabletSyncWorker.now(this)
     }
     private fun recover(){verify()}
-    private fun finishDonation()=task {
+    private fun finishDonation()=task {closeFinished()}
+    /** Event "Next order": close the finished payment, then straight back to the order screen (no PIN during an event). */
+    private fun nextOrder()=task {closeFinished();startOrder()}
+    private suspend fun closeFinished() {
         val record=kiosk.ledger.active()?:throw KioskError("ORIGINAL_RECORD_REQUIRED")
         check(record.getString("status") in setOf("COMPLETED","FAILED","CANCELED"))
         check(record.optBoolean("square_verified"))
@@ -342,6 +379,44 @@ class MainActivity:ComponentActivity(),DefaultLifecycleObserver {
         }
         state.locked=false;state.verified=null;state.amount="18";state.clearForm();state.message="Thank you. Ready for the next gift; saved updates will retry automatically."
         TabletSyncWorker.now(this)
+    }
+    // ---- Event checkout ----
+    private fun loadChoices(root:JSONObject) {
+        val saved=root.optJSONArray("checkout_choices")
+        val list=if(saved==null)EventCheckout.DEFAULT_CHOICES else (0 until saved.length()).map {saved.getJSONObject(it).let {c ->
+            CheckoutChoice(c.getString("label"),c.getString("product"),c.optString("class"),c.optBoolean("donation"),c.optBoolean("ask_description"))}}
+        val index=root.optInt("checkout_default",0)
+        if(runCatching {EventCheckout.validateChoices(list,index)}.isSuccess){state.choices=list;state.defaultChoice=index}
+    }
+    private fun openChoices(){editChoices.clear();editChoices.addAll(state.choices);editDefault=state.defaultChoice;choicesError="";choicesEditing=true}
+    private fun saveChoices() {
+        if(!state.staffUnlocked)return
+        val list=editChoices.map {it.copy(label=it.label.trim(),product=it.product.trim(),qbClass=it.qbClass.trim())}
+        val problem=runCatching {EventCheckout.validateChoices(list,editDefault)}.exceptionOrNull()
+        if(problem!=null){choicesError=problem.message?:"Please check the choices.";return}
+        val json=org.json.JSONArray(list.map {JSONObject().put("label",it.label).put("product",it.product).put("class",it.qbClass).put("donation",it.donation).put("ask_description",it.askDescription)})
+        task {
+            io {kiosk.vault.update {it.put("checkout_choices",json).put("checkout_default",editDefault)}}
+            state.choices=list;state.defaultChoice=editDefault;choicesEditing=false;state.message="Checkout choices saved."
+        }
+    }
+    /** Staff start an event: until midnight (or End event), Event checkout and Next order need no PIN. */
+    private fun startEvent()=task {
+        check(state.staffUnlocked && !state.locked)
+        val until=java.time.ZonedDateTime.now(KioskHealth.ZONE).toLocalDate().plusDays(1).atStartOfDay(KioskHealth.ZONE).toInstant().toEpochMilli()
+        io {kiosk.vault.update {it.put("event_until",until)}}
+        eventUntil=until;state.eventActive=true;state.staffUnlocked=false;settings=false;selfTestResults=null
+        startOrder()
+    }
+    private fun endEvent()=task {
+        check(state.staffUnlocked)
+        io {kiosk.vault.update {it.remove("event_until")}}
+        eventUntil=0L;state.eventActive=false;if(!state.locked)state.clearForm();state.message="Event ended. Event checkout needs the staff PIN again."
+    }
+    private fun startOrder() {
+        if(!state.eventActive || state.locked)return
+        state.staffUnlocked=false;state.clearForm()
+        state.order=listOf(OrderLine(state.choices[state.defaultChoice.coerceIn(0,state.choices.size-1)],0))
     }
     private fun authorizeGoogle()=task {
         check(state.staffUnlocked && kiosk.vault.read().has("google_account"))
@@ -482,6 +557,14 @@ class MainActivity:ComponentActivity(),DefaultLifecycleObserver {
                 add(StaffAction("Reconnect reader",ready) {safe {kiosk.square.reconnect()};refreshStaffStatus()})
                 add(StaffAction("Reader permissions",onClick=::grantPermissions))
                 if(state.sandbox)add(StaffAction("Simulated reader",ready) {safe {kiosk.square.mockReader()}})
+            }))
+            add(StaffSection("Event checkout",if(state.eventActive)"Event on until midnight. Next order needs no PIN until you end it."
+                else "Several items, one card payment. Starts an event: Next order needs no PIN until you end it or midnight.",buildList {
+                if(state.eventActive) {
+                    add(StaffAction("New order",!state.busy&&!state.locked,primary=true,onClick=::startOrder))
+                    add(StaffAction("End event",!state.busy,onClick=::endEvent))
+                } else add(StaffAction("Start event checkout",!state.busy&&!state.locked,primary=true,onClick=::startEvent))
+                add(StaffAction("Checkout choices",!state.busy,onClick=::openChoices))
             }))
             add(StaffSection("Google emails and Sheet","Tick BOTH boxes when Google asks.",listOf(
                 StaffAction("Connect Google",!state.busy,onClick=::authorizeGoogle),

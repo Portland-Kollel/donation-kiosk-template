@@ -57,6 +57,10 @@ In `GoogleDonations.kt`, `QB_PRODUCT` and `QB_CLASS` are set to our QuickBooks p
 (`Local Donation:Tablet Donation`) and class (`Local Donation`). Change them to match yours. The
 "Deposit To" account is a staff setting on the tablet.
 
+**Event checkout** (several items, one card payment) has its own list of choices, each with a QuickBooks
+product/service and class. The starting list is in `core/.../EventCheckout.kt` (`DEFAULT_CHOICES`); staff can
+change it on the tablet any time: staff menu → **Checkout choices** (names must match QuickBooks exactly).
+
 ### 6. Your own app ID (recommended)
 
 In `app/build.gradle.kts`, change `applicationId = "org.portlandkollel.kiosk"` to something unique to you,

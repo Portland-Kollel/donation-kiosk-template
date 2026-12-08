@@ -54,7 +54,8 @@ private val Shape = RoundedCornerShape(18.dp)
 fun GivingScreen(
     dollars:String,onDollars:(String)->Unit,busy:Boolean,locked:Boolean,authorized:Boolean,
     message:String,verifiedStatus:String?,onPay:()->Unit,onRecover:()->Unit,
-    state: GivingState, onFinish:()->Unit, onStaffRequest:()->Unit={}, onWakeReader:()->Unit={}, setupContent:@Composable ()->Unit,
+    state: GivingState, onFinish:()->Unit, onStaffRequest:()->Unit={}, onWakeReader:()->Unit={},
+    onStartOrder:()->Unit={}, onNextOrder:()->Unit={}, setupContent:@Composable ()->Unit,
 ) {
     var page by remember(state.formEpoch) { mutableIntStateOf(0) }
     var first by remember(state.formEpoch) { mutableStateOf("") }
@@ -71,9 +72,14 @@ fun GivingScreen(
     var fresh by remember(state.formEpoch) { mutableStateOf(true) }
     val tools=state.staffUnlocked
     val editable=!busy&&!locked
-    val giftCents=runCatching { DonationPolicy().parse(dollars) }.getOrNull()
+    // Event checkout: several lines, one payment. Otherwise the normal single gift typed on the keypad.
+    val order=state.order
+    val giftCents=if(order!=null) EventCheckout.subtotal(order).takeIf { runCatching { EventCheckout.validate(order) }.isSuccess }
+        else runCatching { DonationPolicy().parse(dollars) }.getOrNull()
     val valid=giftCents!=null
-    val feeCents=if(state.coverFee&&giftCents!=null) runCatching { FeePolicy(state.feeBps,state.feeFixed).coverFor(giftCents) }.getOrDefault(0L) else 0L
+    val feeAllowed=order==null||EventCheckout.canCoverFee(order)
+    val feeCents=if(state.coverFee&&feeAllowed&&giftCents!=null) runCatching { FeePolicy(state.feeBps,state.feeFixed).coverFor(giftCents) }.getOrDefault(0L) else 0L
+    val hasDonation=order==null||order.any { it.choice.donation }
     fun fmt(cents:Long)=GivingSafety.formatCents(cents)
     val gift=fmt(giftCents?:0);val total=fmt((giftCents?:0)+feeCents)
     val wholeTotal=((giftCents?:0)+feeCents).let { if(it%100==0L) "$"+(it/100) else fmt(it) }
@@ -137,7 +143,11 @@ fun GivingScreen(
                             }
                         }
                         readerDown && showWake -> ReaderDownPanel(state.glance.text,state.wakeSecondsLeft,body,onWakeReader,onStaffRequest) { showWake=false }
+                        page==0 && order!=null -> OrderBuilder(state,body,editable,onStaffRequest) { page=1 }
                         page==0 -> Column(body) {
+                            // During an event anyone may open Event checkout (no PIN) until staff end it or midnight.
+                            if(state.eventActive)OutlinedButton(onClick=onStartOrder,enabled=editable,shape=Shape,border=BorderStroke(2.dp,Blue),
+                                modifier=Modifier.fillMaxWidth().padding(bottom=14.dp).height(64.dp)) {Text("Event checkout  →",fontSize=22.sp,fontWeight=FontWeight.SemiBold)}
                             Eyebrow("A little giving. A lasting impact.")
                             Heading("Please donate.\nMake a difference.",64)
                             Text("Support Torah learning and Jewish connection in our community.",fontSize=21.sp,color=Muted,lineHeight=30.sp)
@@ -190,12 +200,12 @@ fun GivingScreen(
                         }
                         page==1 -> Column(body.verticalScroll(rememberScrollState()).imePadding()) {
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-                                TextButton(onClick={page=0},enabled=editable,contentPadding=PaddingValues(0.dp)) { Text("← Change amount",fontSize=20.sp,fontWeight=FontWeight.SemiBold) }
-                                Surface(shape=RoundedCornerShape(30.dp),color=Soft) { Text("Your gift · $gift",Modifier.padding(horizontal=18.dp,vertical=8.dp),fontSize=20.sp) }
+                                TextButton(onClick={page=0},enabled=editable,contentPadding=PaddingValues(0.dp)) { Text(if(order!=null)"← Change order" else "← Change amount",fontSize=20.sp,fontWeight=FontWeight.SemiBold) }
+                                Surface(shape=RoundedCornerShape(30.dp),color=Soft) { Text((if(order!=null)"Your order · " else "Your gift · ")+gift,Modifier.padding(horizontal=18.dp,vertical=8.dp),fontSize=20.sp) }
                             }
                             Heading("Who can we thank?",52)
-                            if(anonymous) Notice("⚠️ Anonymous gifts will not receive a year-end tax-deductible receipt.",warning=true)
-                            else Notice("We love to thank our donors. To receive your year-end tax-deductible receipt, please fill in your name, email, cell and address.")
+                            if(anonymous&&hasDonation) Notice("⚠️ Anonymous gifts will not receive a year-end tax-deductible receipt.",warning=true)
+                            else if(!anonymous) Notice("We love to thank our donors. To receive your year-end tax-deductible receipt, please fill in your name, email, cell and address.")
                             Row(Modifier.padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically) {
                                 Checkbox(anonymous,{anonymous=it},enabled=editable,modifier=Modifier.scale(1.3f).padding(end=4.dp))
                                 Text("Give anonymously",fontSize=22.sp,modifier=Modifier.padding(start=8.dp))
@@ -224,6 +234,40 @@ fun GivingScreen(
                                     .onFailure { validation=it.message?:"Please check your details." }
                             }
                         }
+                        page==2 && order!=null -> Column(body.verticalScroll(rememberScrollState())) {
+                            TextButton(onClick={page=1},enabled=editable,contentPadding=PaddingValues(0.dp)) { Text("← Edit details",fontSize=20.sp,fontWeight=FontWeight.SemiBold) }
+                            Heading("Review and pay",60)
+                            val d=state.details
+                            val charged=runCatching { EventCheckout.charge(order,state.coverFee&&feeAllowed,FeePolicy(state.feeBps,state.feeFixed)) }.getOrNull()
+                            Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(24.dp),color=Color.White,border=BorderStroke(2.dp,Line)) {
+                                Column(Modifier.padding(horizontal=36.dp,vertical=30.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+                                    ReviewRow("Name",if(d.anonymous)"Anonymous" else d.name.ifEmpty { "Not provided" })
+                                    if(d.honor.isNotBlank())ReviewRow("In honor of",d.honor)
+                                    HorizontalDivider(color=Line)
+                                    charged?.forEach { line ->
+                                        Column {
+                                            ReviewRow(line.choice.label+line.description.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(),fmt(line.cents))
+                                            if(line.feeCents>0)Text("Includes ${fmt(line.feeCents)} to cover card fees",fontSize=16.sp,color=Muted)
+                                        }
+                                    }
+                                    HorizontalDivider(color=Line,thickness=2.dp);ReviewRow("Total",total,true)
+                                }
+                            }
+                            if(feeAllowed)FeeChoice(state,editable,giftCents,Modifier.padding(top=24.dp))
+                            val donated=charged?.filter { it.choice.donation }?.sumOf { it.cents }?:0L
+                            val purchases=order.filter { !it.choice.donation }.map { it.choice.label }.distinct()
+                            if(purchases.isNotEmpty())Box(Modifier.padding(top=20.dp)) {
+                                val what=purchases.joinToString(" and ")+if(purchases.size==1)" is a purchase" else " are purchases"
+                                Notice(if(donated>0)"Only the donation (${fmt(donated)}) is a tax-deductible gift. $what." else "$what, not a tax-deductible gift.")
+                            }
+                            if(donated>0&&!d.anonymous)Text("Your tax-deductible receipt will be sent at the end of the year.",
+                                fontSize=19.sp,color=Muted,textAlign=TextAlign.Center,modifier=Modifier.fillMaxWidth().padding(top=22.dp))
+                            if(state.sandbox)Text("Square’s Sandbox screen opens next. Use the simulated reader. No real money is collected.",fontSize=18.sp,color=Red,textAlign=TextAlign.Center,modifier=Modifier.fillMaxWidth().padding(top=8.dp))
+                            Spacer(Modifier.height(24.dp))
+                            if(readerDown)Box(Modifier.padding(bottom=16.dp)) {Notice("⚠️ The card reader is asleep, so this payment can’t go through yet. Tap Connect now at the top first.",warning=true)}
+                            Primary(if(busy)"Working…" else if(state.sandbox) "Pay in Square Sandbox" else if(state.live) "Pay $wholeTotal  →" else "Real payments disabled",
+                                editable&&authorized&&valid&&charged!=null&&(state.sandbox||state.live),onClick=onPay)
+                        }
                         page==2 -> Column(body) {
                             TextButton(onClick={page=1},enabled=editable,contentPadding=PaddingValues(0.dp)) { Text("← Edit details",fontSize=20.sp,fontWeight=FontWeight.SemiBold) }
                             Heading("Ready to give?",60)
@@ -238,19 +282,7 @@ fun GivingScreen(
                                     HorizontalDivider(color=Line,thickness=2.dp);ReviewRow("Total",total,true)
                                 }
                             }
-                            Surface(Modifier.fillMaxWidth().padding(top=24.dp).clickable(enabled=editable) { state.coverFee=!state.coverFee },
-                                shape=RoundedCornerShape(22.dp),color=Color.White,border=BorderStroke(3.dp,Blue)) {
-                                Row(Modifier.padding(horizontal=24.dp,vertical=22.dp),verticalAlignment=Alignment.CenterVertically) {
-                                    Checkbox(state.coverFee,{state.coverFee=it},enabled=editable,modifier=Modifier.scale(1.3f).padding(end=4.dp))
-                                    Column(Modifier.padding(start=14.dp)) {
-                                        Text("Help cover card processing",fontSize=22.sp,fontWeight=FontWeight.SemiBold)
-                                        val add=giftCents?.let { runCatching { fmt(FeePolicy(state.feeBps,state.feeFixed).coverFor(it)) }.getOrNull() }?:""
-                                        // Donors see only the dollar amount, never the percentage.
-                                        val giftWhole=giftCents?.let { if(it%100==0L) "$"+(it/100) else fmt(it) }?:gift
-                                        Text("Add $add so the Kollel receives the full $giftWhole.",fontSize=18.sp,color=Muted,lineHeight=26.sp)
-                                    }
-                                }
-                            }
+                            FeeChoice(state,editable,giftCents,Modifier.padding(top=24.dp))
                             Text(if(d.anonymous)"Thank you for your anonymous gift." else "Your tax-deductible receipt will be sent at the end of the year.",
                                 fontSize=19.sp,color=Muted,textAlign=TextAlign.Center,modifier=Modifier.fillMaxWidth().padding(top=22.dp))
                             if(state.sandbox)Text("Square’s Sandbox screen opens next. Use the simulated reader. No real money is collected.",fontSize=18.sp,color=Red,textAlign=TextAlign.Center,modifier=Modifier.fillMaxWidth().padding(top=8.dp))
@@ -265,10 +297,13 @@ fun GivingScreen(
                             Spacer(Modifier.height(26.dp))
                             val firstName=d.firstName.ifEmpty { d.name.substringBefore(' ') }
                             Heading(if(!completed)"Gift not completed" else if(d.anonymous||firstName.isEmpty())"Thank you!" else "Thank you,\n$firstName!",if(completed)96 else 68,TextAlign.Center)
-                            Text(if(completed)"Your gift of $total supports Torah learning and Jewish connection in our community." else "No charge was made. You are welcome to try again.",
+                            Text(if(!completed)"No charge was made. You are welcome to try again." else if(order!=null)"Your payment of $total supports Torah learning and Jewish connection in our community."
+                                else "Your gift of $total supports Torah learning and Jewish connection in our community.",
                                 fontSize=26.sp,color=Muted,textAlign=TextAlign.Center,lineHeight=38.sp)
-                            if(completed&&!d.anonymous)Text("Your tax-deductible receipt will be sent to you at the end of the year.",fontSize=22.sp,color=Muted,textAlign=TextAlign.Center,lineHeight=32.sp,modifier=Modifier.padding(top=20.dp))
+                            if(completed&&!d.anonymous&&hasDonation)Text("Your tax-deductible receipt will be sent to you at the end of the year.",fontSize=22.sp,color=Muted,textAlign=TextAlign.Center,lineHeight=32.sp,modifier=Modifier.padding(top=20.dp))
                             if(completed&&state.sandbox)Text("Sandbox test · No real money was collected.",fontSize=20.sp,color=Red,modifier=Modifier.padding(top=12.dp))
+                            // During an event: straight to the next order, no PIN (owner's choice, Dec 2026).
+                            if(state.eventActive)Primary("Next order  →",!busy&&verifiedStatus!=null,Modifier.fillMaxWidth().padding(top=36.dp),onNextOrder)
                             Surface(Modifier.padding(top=40.dp),shape=RoundedCornerShape(40.dp),color=Color.White,border=BorderStroke(2.dp,Line)) {
                                 Text("Starting over in 15 seconds · Tap to start now",Modifier.padding(horizontal=26.dp,vertical=14.dp),fontSize=19.sp,color=Muted)
                             }
@@ -429,5 +464,113 @@ private fun donorMessage(message:String)=when {
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
         Text(label,fontSize=if(total)40.sp else 24.sp,fontWeight=if(total)FontWeight.SemiBold else FontWeight.Normal,color=if(total)Ink else Muted,modifier=Modifier.weight(1f))
         Text(value,fontSize=if(total)40.sp else 24.sp,fontWeight=if(total)FontWeight.SemiBold else FontWeight.Normal,textAlign=TextAlign.End,modifier=Modifier.weight(1.4f))
+    }
+}
+
+/** Optional "help cover card processing" choice. Donors see only the dollar amount, never the percentage. */
+@Composable private fun FeeChoice(state:GivingState,editable:Boolean,giftCents:Long?,modifier:Modifier) {
+    Surface(modifier.fillMaxWidth().clickable(enabled=editable) { state.coverFee=!state.coverFee },
+        shape=RoundedCornerShape(22.dp),color=Color.White,border=BorderStroke(3.dp,Blue)) {
+        Row(Modifier.padding(horizontal=24.dp,vertical=22.dp),verticalAlignment=Alignment.CenterVertically) {
+            Checkbox(state.coverFee,{state.coverFee=it},enabled=editable,modifier=Modifier.scale(1.3f).padding(end=4.dp))
+            Column(Modifier.padding(start=14.dp)) {
+                Text("Help cover card processing",fontSize=22.sp,fontWeight=FontWeight.SemiBold)
+                val add=giftCents?.let { runCatching { GivingSafety.formatCents(FeePolicy(state.feeBps,state.feeFixed).coverFor(it)) }.getOrNull() }?:""
+                val full=giftCents?.let { if(it%100==0L) "$"+(it/100) else GivingSafety.formatCents(it) }?:""
+                Text("Add $add so the Kollel receives the full $full.",fontSize=18.sp,color=Muted,lineHeight=26.sp)
+            }
+        }
+    }
+}
+
+/**
+ * Event checkout order screen (staff build it, then hand the tablet to the payer). Each line: a choice from the
+ * staff-edited list and a whole-dollar amount typed on the keypad for the selected line. One payment for the total.
+ */
+@Composable private fun OrderBuilder(state:GivingState,modifier:Modifier,enabled:Boolean,onStaff:()->Unit,onContinue:()->Unit) {
+    val order=state.order?:return
+    var selected by remember(state.formEpoch) { mutableIntStateOf(0) }
+    var fresh by remember(state.formEpoch) { mutableStateOf(true) }
+    val sel=selected.coerceIn(0,order.size-1)
+    fun update(index:Int,line:OrderLine){ state.order=order.toMutableList().also { it[index]=line } }
+    fun select(index:Int){ selected=index;fresh=true }
+    val subtotal=EventCheckout.subtotal(order)
+    val valid=runCatching { EventCheckout.validate(order) }.isSuccess
+    Column(modifier) {
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
+            Eyebrow("Event checkout")
+            TextButton(onClick=onStaff,contentPadding=PaddingValues(0.dp)) { Text("End event (staff)",fontSize=17.sp,color=Muted) }
+        }
+        Column(Modifier.weight(1f).padding(top=8.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+            order.forEachIndexed { i,line ->
+                val on=i==sel
+                Surface(Modifier.fillMaxWidth().clickable(enabled=enabled) { select(i) },shape=Shape,color=Color.White,border=BorderStroke(2.dp,if(on)Blue else Line)) {
+                    Column(Modifier.padding(14.dp)) {
+                        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                            Box(Modifier.weight(1f)) {
+                                var open by remember { mutableStateOf(false) }
+                                OutlinedButton(onClick={ select(i);open=true },enabled=enabled,shape=RoundedCornerShape(14.dp),border=BorderStroke(2.dp,Color(0xFFD4DBE4)),
+                                    contentPadding=PaddingValues(horizontal=16.dp),modifier=Modifier.fillMaxWidth().height(60.dp)) {
+                                    Text(line.choice.label,fontSize=22.sp,fontWeight=FontWeight.SemiBold,color=Blue,modifier=Modifier.weight(1f))
+                                    Text("▾",fontSize=20.sp,color=Muted)
+                                }
+                                DropdownMenu(open,{ open=false }) {
+                                    state.choices.forEach { choice ->
+                                        DropdownMenuItem(text={ Text(choice.label,fontSize=22.sp) },onClick={
+                                            update(i,line.copy(choice=choice,description=if(choice.askDescription)line.description else ""));open=false })
+                                    }
+                                }
+                            }
+                            Surface(Modifier.width(190.dp).height(60.dp).clickable(enabled=enabled) { select(i) },shape=RoundedCornerShape(14.dp),
+                                color=if(on)Color.White else Soft,border=if(on)BorderStroke(2.dp,Blue) else null) {
+                                Box(Modifier.fillMaxSize().padding(horizontal=16.dp),contentAlignment=Alignment.CenterEnd) {
+                                    Text("$"+(line.cents/100),fontSize=30.sp,fontWeight=FontWeight.SemiBold,color=if(line.cents>0)Ink else Muted)
+                                }
+                            }
+                            if(order.size>1)TextButton(onClick={ state.order=order.filterIndexed { j,_ -> j!=i };select(0) },enabled=enabled) { Text("✕",fontSize=24.sp,color=Muted) }
+                        }
+                        if(line.choice.askDescription)OutlinedTextField(line.description,{ update(i,line.copy(description=it.take(100))) },enabled=enabled,
+                            label={ Text("Description · optional",fontSize=16.sp) },singleLine=true,textStyle=TextStyle(fontSize=20.sp,fontFamily=Inter,color=Ink),
+                            shape=RoundedCornerShape(12.dp),modifier=Modifier.fillMaxWidth().padding(top=10.dp))
+                    }
+                }
+            }
+            if(order.size<EventCheckout.MAX_LINES)OutlinedButton(onClick={
+                state.order=order+OrderLine(state.choices[state.defaultChoice.coerceIn(0,state.choices.size-1)],0);select(order.size)
+            },enabled=enabled,shape=Shape,border=BorderStroke(2.dp,Blue),modifier=Modifier.fillMaxWidth().height(64.dp)) { Text("+ Add line",fontSize=22.sp,fontWeight=FontWeight.SemiBold) }
+        }
+        HorizontalDivider(thickness=4.dp,color=Red,modifier=Modifier.padding(top=14.dp))
+        Row(Modifier.fillMaxWidth().padding(vertical=10.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
+            Text("Total · ${order.size} line${if(order.size==1)"" else "s"}",fontSize=24.sp,color=Muted)
+            Text(GivingSafety.formatCents(subtotal),fontSize=52.sp,fontWeight=FontWeight.SemiBold)
+        }
+        Column(Modifier.height(300.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+            listOf(listOf("1","2","3"),listOf("4","5","6"),listOf("7","8","9"),listOf("Clear","0","⌫")).forEach { keys ->
+                Row(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                    keys.forEach { key ->
+                        val digit=key.length==1&&key!="⌫"
+                        OutlinedButton(onClick={
+                            val line=order[sel];val dollars=line.cents/100
+                            when(key) {
+                                "Clear" -> { update(sel,line.copy(cents=0));fresh=true }
+                                "⌫" -> { update(sel,line.copy(cents=(dollars/10)*100));fresh=false }
+                                else -> {
+                                    val next=(if(fresh||dollars==0L)key else dollars.toString()+key).toLongOrNull()?:0
+                                    if(next<=10000) { update(sel,line.copy(cents=next*100));fresh=false }
+                                }
+                            }
+                        },enabled=enabled,shape=Shape,colors=ButtonDefaults.outlinedButtonColors(containerColor=if(digit)Color.White else Color.Transparent),
+                            border=BorderStroke(2.dp,if(digit)Line else Color.Transparent),contentPadding=PaddingValues(0.dp),modifier=Modifier.weight(1f).fillMaxHeight()) {
+                            Text(key,fontSize=if(digit)30.sp else 19.sp,color=if(digit)Ink else Muted)
+                        }
+                    }
+                }
+            }
+        }
+        if(!valid&&subtotal>0)Text("Every line needs an amount (total up to $10,000).",fontSize=17.sp,color=Red,modifier=Modifier.padding(top=8.dp))
+        Row(Modifier.fillMaxWidth().padding(top=16.dp),horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+            OutlinedButton(onClick={ state.clearForm() },enabled=enabled,shape=RoundedCornerShape(22.dp),modifier=Modifier.weight(1f).height(96.dp)) { Text("Cancel",fontSize=22.sp) }
+            Primary("Hand tablet to payer  →",enabled&&valid,Modifier.weight(2.2f),onContinue)
+        }
     }
 }
